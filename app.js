@@ -706,7 +706,11 @@ const unitName = () => state.settings?.unitName || "פלגה 1";
 // בדו"ח 1: יום היציאה ויום החזרה נחשבים "ביחידה". רק הימים שביניהם נחשבים "מחוץ ליחידה"
 // יוצא ביום היציאה נחשב ביחידה — אבל רק אם אתמול היו במוצב. ביום הראשון של נגלה (אתמול כולם בבית),
 // מי שהיציאה שלו מתחילה היום פשוט לא הגיע, ולכן בבית.
-const outForReport = (p, day) => p.requests.some((r) => reqStatus(r) === "approved" && day < r.to &&
+// יום החזרה נחשב ביחידה — רק אם באמת חוזרים ביום הזה. אם יום החזרה הוא היום האחרון של הנגלה
+// (או יום שלא במוצב), הוא לא חוזר עד הנגלה הבאה, ולכן בבית גם ביום הזה.
+const returnsOn = (day) => { const per = periodOf(day); return !!per && per.to !== day; };
+const outForReport = (p, day) => p.requests.some((r) => reqStatus(r) === "approved" &&
+  (day < r.to || (day === r.to && !returnsOn(day))) &&
   (r.from < day || (r.from === day && !inBase(addDays(day, -1)))));
 function buildReport(day) {
   // מי שיש לו יציאה מאושרת (בין יום היציאה ליום החזרה) = "בבית", ויורד מהמספר הראשון (למשל 24/25)
@@ -735,7 +739,7 @@ function openReport(day) {
     </div>
     <label>ההודעה (אפשר לערוך לפני השליחה)</label>
     <textarea id="repText" class="rep-text"></textarea>
-    <p class="hint">בבית = מי שיש לו יציאה <b>מאושרת</b> שהיום הזה נמצא <b>בין</b> יום היציאה ליום החזרה. הוא יורד מהמספר הראשון (למשל 24/25). ביום היציאה וביום החזרה הוא נחשב ביחידה, חוץ מהיום הראשון של נגלה: מי שלא חוזר בו — בבית. מי שמסומן "לא בתקופה" לא מופיע.</p>
+    <p class="hint">בבית = מי שיש לו יציאה <b>מאושרת</b> שהיום הזה נמצא <b>בין</b> יום היציאה ליום החזרה. הוא יורד מהמספר הראשון (למשל 24/25). ביום היציאה וביום החזרה הוא נחשב ביחידה. חריגים: ביום הראשון של נגלה מי שלא חוזר בו — בבית; ומי שאמור לחזור ביום האחרון של הנגלה — בבית גם בו. מי שמסומן "לא בתקופה" לא מופיע.</p>
     <div class="actions">
       <button class="btn wa" id="repWa">שליחה בוואטסאפ</button>
       <button class="btn" id="repCopy">העתקה</button>
@@ -817,6 +821,7 @@ function guardIssues(pid, key, i, type, assigns) {
   const mine = assigns.filter((a) => a.pid === pid);
   if (type === "kitchen") {
     if (quals(p).mefaktz && !p.listening) r.push('מפק"צ לא עולה מטבח');
+    if (isNoKitchen(pid)) r.push("מסומן: לא עולה מטבח");
     if (isOut(p, key)) r.push("בחוץ");
     const early = mine.find((a) => a.day === key && a.type !== "kitchen" && a.t < kitchenFree(key));
     if (early) r.push(`משובץ בשמירה ב-${whenTxt(early)}`);
@@ -884,6 +889,11 @@ function logisticPen(p, key, i, dayAssigns) {
   if (slotAbs(key, i) < 23 && (p.group === team || (p.guest && lCount(lAnchor().date, key) % 2 === 0))) return 90;
   return 0;
 }
+// 6. העדפות אישיות: "משלימים בשמירות" — מקבלים יותר שמירות וריווח קצר יותר כשצריך (אבל לא פחות מ-8),
+//    כדי שלשאר יהיה ריווח ארוך יותר. "לא עולים מטבח" — לעולם לא במטבח.
+const isPrio = (id) => (state.guards?.prio || []).includes(id);
+const isNoKitchen = (id) => (state.guards?.noKitchen || []).includes(id);
+const prioAdj = (p, s, gap) => isPrio(p.id) ? Math.min(gap, 40) * 6 - Math.min(gap, REST_OK) * 6 - s.hours * 1.5 - 40 : 0;
 const slotScore = (s, ty, night, dayN, gap, alt = 0) =>
   -Math.min(gap, 40) * 6 + (gap < REST_OK ? 300 : 0) + alt + s.hours * 1.5 + s[ty] * 1 + (night ? s.night * 8 : 0);
 // מנוחה של אדם סביב משבצת (שעות עד השמירה הקרובה שלו, לפני או אחרי)
@@ -921,7 +931,8 @@ function generateDay(key) {
       let pick = null, ps = Infinity;
       for (const p of pool) {
         if (guardIssues(p.id, key, i, ty, assigns).length) continue;
-        const sc = slotScore(st[p.id], ty, isNightSlot(key, i), st[p.id].dayN, gapTo(last[p.id], t, t + SLOT_LEN), altPen(last[p.id], t, ty)) + logisticPen(p, key, i, assigns) + Math.random() * 4;
+        const gap = gapTo(last[p.id], t, t + SLOT_LEN);
+        const sc = slotScore(st[p.id], ty, isNightSlot(key, i), st[p.id].dayN, gap, altPen(last[p.id], t, ty)) + logisticPen(p, key, i, assigns) + prioAdj(p, st[p.id], gap) + Math.random() * 4;
         if (sc < ps) { ps = sc; pick = p.id; }
       }
       if (!pick) { empty++; continue; }
@@ -930,7 +941,7 @@ function generateDay(key) {
       assigns.push({ pid: pick, type: ty, day: key, i, t, end: t + len, night, hrs: len });
       const s = st[pick]; s[ty]++; s.total++; s.hours += len; s.dayN++; if (night) s.night++; last[pick].push([t, t + len, ty]);
     }
-    const hrs = pool.map((p) => st[p.id].hours);
+    const hrs = pool.filter((p) => !isPrio(p.id)).map((p) => st[p.id].hours); // מי שמשלים בשמירות לא נכנס לאיזון השעות
     const mean = hrs.reduce((a, b) => a + b, 0) / (hrs.length || 1);
     const spread = hrs.reduce((a, b) => a + (b - mean) ** 2, 0) + pool.reduce((a, p) => a + st[p.id].night ** 2, 0) * 2;
     // מנוחה: כל זוג שמירות של אותו אדם עם פחות מ-16 שעות ביניהן מוסיף קנס (פחות מ-12 — קנס כבד)
@@ -939,8 +950,8 @@ function generateDay(key) {
       const l = last[p.id].slice().sort((x, y) => x[0] - y[0]);
       for (let k = 1; k < l.length; k++) {
         const g = l[k][0] - l[k - 1][1];
-        if (g < REST_OK) rest += 400 + (REST_OK - g) ** 2 * 10;
-        gl.push(g);
+        if (isPrio(p.id)) { if (g < REST_OK) rest += 60 + (REST_OK - g) ** 2 * 2; } // מותר להם ריווח קצר יותר
+        else { if (g < REST_OK) rest += 400 + (REST_OK - g) ** 2 * 10; gl.push(g); }
         if (l[k][2] === l[k - 1][2]) rest += 30; // אותו סוג פעמיים ברצף
       }
     }
@@ -953,7 +964,7 @@ function generateDay(key) {
   return best;
 }
 
-let guardDayPicked = false, openGStats = false, openGuests = false, openGManage = false;
+let guardDayPicked = false, openGStats = false, openGuests = false, openGManage = false, openGPrefs = false;
 let guardView = "day", weekMode = "time";
 function weekDays(from) {
   const out = []; let k = guardDayValid(from) ? from : nextGuardDay(from, 1);
@@ -1115,6 +1126,18 @@ function renderGuards() {
           <button class="btn icon danger" data-gdel="${g.id}">✕</button></div>`).join("")}</details>` : ""}
     </details>`;
   }
+  // העדפות שיבוץ
+  {
+    const everyone = state.people.filter((p) => !p.inactive && !p.listening).concat(guests());
+    const chips = (list, attr) => everyone.map((p) => `<label class="chip"><input type="checkbox" ${attr}="${p.id}" ${list.includes(p.id) ? "checked" : ""}><span>${esc(p.name || "?")}</span></label>`).join("");
+    const pr = state.guards?.prio || [], nk = state.guards?.noKitchen || [];
+    h += `<details class="rules" id="gPrefs" ${openGPrefs ? "open" : ""}><summary>⚙️ העדפות שיבוץ (${pr.length} משלימים · ${nk.length} בלי מטבח)</summary>
+      <p class="hint"><b>⏱ משלימים בשמירות:</b> כשמישהו חייב לקבל ריווח קצר יותר — זה יהיה הם (לא פחות מ-8 שעות). הם עושים יותר שמירות, ולשאר יש יותר מנוחה.</p>
+      <div class="chips">${chips(pr, "data-prio")}</div>
+      <p class="hint" style="margin-top:14px"><b>🍳 לא עולים מטבח:</b> לא ישובצו למטבח אף פעם.</p>
+      <div class="chips">${chips(nk, "data-nokit")}</div>
+      <p class="hint" style="margin-top:10px">השינוי חל על רשימות חדשות. לרשימה קיימת — "יצירה מחדש" או "🔄 השלמה".</p></details>`;
+  }
   // סטטיסטיקה
   const st = guardStats();
   const rows = pool.concat(state.people.concat(guests()).filter((p) => st[p.id] && !pool.includes(p)))
@@ -1141,6 +1164,18 @@ function renderGuards() {
   const tg = $("#tab-guards");
   tg.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { guardView = b.dataset.view; renderGuards(); }));
   tg.querySelector(".g-stats").addEventListener("toggle", (e) => (openGStats = e.target.open));
+  tg.querySelector("#gPrefs")?.addEventListener("toggle", (e) => { if (e.target.id === "gPrefs") openGPrefs = e.target.open; });
+  const togList = (field, id, on) => { state.guards ||= { days: {} }; const set = new Set(state.guards[field] || []); on ? set.add(id) : set.delete(id); state.guards[field] = [...set]; };
+  tg.querySelectorAll("[data-prio]").forEach((c) => (c.onchange = () => { togList("prio", c.dataset.prio, c.checked); save(`${pName(c.dataset.prio)}: ${c.checked ? "משלים בשמירות ⏱" : "חלוקה רגילה"} ✓`); renderGuards(); }));
+  tg.querySelectorAll("[data-nokit]").forEach((c) => (c.onchange = () => {
+    togList("noKitchen", c.dataset.nokit, c.checked);
+    let msg = `${pName(c.dataset.nokit)}: ${c.checked ? "לא עולה מטבח 🍳" : "יכול לעלות מטבח"} ✓`;
+    if (c.checked) { // אם הוא כבר במטבח באחת הרשימות הבאות — מחליפים
+      const keys = Object.keys(state.guards.days || {}).filter((k) => k >= curGuardDay() && state.guards.days[k]?.kitchen === c.dataset.nokit && kLock(k) !== c.dataset.nokit);
+      const r = fixDays(keys); if (r.fixed) msg += `, הוחלף במטבח ב-${keys.length} ימים`;
+    }
+    save(msg); renderGuards();
+  }));
   if ($("#gGuestBox")) {
     $("#gGuestBox").addEventListener("toggle", (e) => { if (e.target.id === "gGuestBox") openGuests = e.target.open; });
     const G = () => { state.guards ||= { days: {} }; state.guards.guests ||= []; state.guards.avail ||= {}; return state.guards; };
@@ -1480,7 +1515,8 @@ function fixDays(keys) {
         const mine = all.filter((a) => a.pid === p.id && a.type !== "kitchen");
         const dayN = mine.filter((a) => a.day === key).length;
         const sc = ty === "kitchen" ? s.kitchen * 10 + s.hours
-          : slotScore(s, ty, isNightSlot(key, i), dayN, gapTo(mine.map((a) => [a.t, a.end]), t, t + SLOT_LEN), altPen(mine.map((a) => [a.t, a.end, a.type]), t, ty)) + logisticPen(p, key, i, all);
+          : (() => { const gap = gapTo(mine.map((a) => [a.t, a.end]), t, t + SLOT_LEN);
+              return slotScore(s, ty, isNightSlot(key, i), dayN, gap, altPen(mine.map((a) => [a.t, a.end, a.type]), t, ty)) + logisticPen(p, key, i, all) + prioAdj(p, s, gap); })();
         if (sc < ps) { ps = sc; pick = p.id; }
       }
       if (pick) { cellSet(d, ty, i, pick); fixed++; } else left++;
