@@ -81,7 +81,9 @@ async function save(msg) {
 const reqStatus = (r) => r.status || "pending";
 const STATUS_LABEL = { pending: "ממתינה", approved: "אושרה", rejected: "נדחתה" };
 const onDay = (r, day) => r.from <= day && day <= r.to;
-const isOut = (p, day) => p.requests.some((r) => reqStatus(r) === "approved" && onDay(r, day));
+// גימלים: מתאריך עד תאריך (כולל). נחשב "לא נמצא" בכל מקום
+const onGimel = (p, day) => (p.gimel || []).some((g) => g.from <= day && day <= g.to);
+const isOut = (p, day) => onGimel(p, day) || (p.requests || []).some((r) => reqStatus(r) === "approved" && onDay(r, day));
 const pendingOn = (p, day) => !p.inactive && p.requests.some((r) => reqStatus(r) === "pending" && onDay(r, day));
 const upcoming = (p) => (p.inactive ? [] : p.requests.filter((r) => r.to >= today() && reqStatus(r) === "pending"));
 const fmtRange = (r) => `${fmt(r.from)}${r.to !== r.from ? " – " + fmt(r.to) : ""}`;
@@ -241,6 +243,7 @@ function renderRoster() {
     for (const p of ps) {
       const out = !p.inactive && isOut(p, t), up = upcoming(p).length;
       const badge = p.inactive ? `<span class="badge off">לא בתקופה</span>`
+        : onGimel(p, t) ? `<span class="badge out">גימלים</span>`
         : out ? `<span class="badge out">בחוץ</span>`
         : up ? `<span class="badge req">${up === 1 ? "ממתינה" : up + " ממתינות"}</span>` : "";
       const openNotes = (p.notes || []).filter((n) => !n.done).length;
@@ -351,6 +354,14 @@ function openPerson(id) {
       <div class="task-add"><input id="nNew" placeholder="למשל: צריך חולצה חדשה" enterkeyhint="done">
         <button class="btn outline" id="addNote">הוספה</button></div>`)}
 
+    ${sec("gimel", "🤒 גימלים", (() => { const cur = (p.gimel || []).filter((g) => g.to >= t); return cur.length ? cur.map((g) => fmtRange(g)).join(", ") : "אין"; })(), `
+      ${[...(p.gimel || [])].sort((a, b) => a.from.localeCompare(b.from)).map((g) => `<div class="req" style="${g.to < t ? "opacity:.55" : ""}">
+        <div class="req-top"><div class="d">${fmtRange(g)}${g.from <= t && t <= g.to ? ' <span class="st-tag gim">היום</span>' : ""}</div>
+          <button class="btn icon danger" data-delgim="${g.id}">✕</button></div></div>`).join("")}
+      <div class="two"><div><label>מתאריך</label><input type="date" id="gmFrom" value="${t}"></div>
+        <div><label>עד תאריך (כולל)</label><input type="date" id="gmTo" value="${t}"></div></div>
+      <div class="actions"><button class="btn outline" id="addGim">+ הוספת גימלים</button></div>`)}
+
     ${sec("leave", "בקשות יציאה", leaveSum, `
       ${reqs.map((r) => `<div class="req st-${reqStatus(r)}" style="${r.to < t ? "opacity:.55" : ""}">
         <div class="req-top"><div><div class="d">${fmtRange(r)} <span class="st-tag">${STATUS_LABEL[reqStatus(r)]}</span></div>
@@ -429,6 +440,19 @@ function openPerson(id) {
 
   bindReqButtons(body, () => openPerson(id));
   $("#markAbsent").onclick = () => openAbsent(id, today());
+  $("#gmFrom").onchange = () => { if ($("#gmTo").value < $("#gmFrom").value) $("#gmTo").value = $("#gmFrom").value; };
+  $("#addGim").onclick = () => {
+    const from = $("#gmFrom").value, to = $("#gmTo").value;
+    if (!from || !to || to < from) return toast("תאריכים לא תקינים", "bad");
+    updatePerson(id, (x) => { x.gimel = [...(x.gimel || []), { id: uid(), from, to }]; }, `גימלים ${fmt(from)}${to !== from ? "–" + fmt(to) : ""} נוספו ✓`);
+    // מחליפים אותו בשמירות של הימים האלה
+    const keys = Object.keys(state.guards?.days || {}).filter((k) => k >= addDays(from, -1) && k <= to);
+    const r = fixDays(keys); if (r.fixed) { save(); toast(`גימלים נוספו · הוחלף ב-${r.fixed} שמירות`); }
+  };
+  $("#sheetBody").querySelectorAll("[data-delgim]").forEach((b) => (b.onclick = () => {
+    if (!confirm("למחוק את הגימלים?")) return;
+    updatePerson(id, (x) => { x.gimel = (x.gimel || []).filter((g) => g.id !== b.dataset.delgim); }, "הגימלים נמחקו");
+  }));
   $("#fListen").onchange = () => updatePerson(id, (x) => { x.listening = $("#fListen").checked; },
     $("#fListen").checked ? "סומן: עולה להאזנות ✓" : "הוסר מהאזנות ✓");
   $("#fInactive").onchange = () => updatePerson(id, (x) => { x.inactive = $("#fInactive").checked; },
@@ -616,6 +640,8 @@ function openDay(key) {
   $("#sheetBody").innerHTML = `
     <div class="sheet-top"><h2>${fmt(key)} · ${out.length} בחוץ</h2><button class="btn icon" data-close>✕</button></div>
     <button class="btn report-btn" id="dayReport">📤 שליחת דו"ח 1 ליום הזה</button>
+    <div class="g-kitchen day-absent"><select class="l-pick" id="dayAbsSel"><option value="">🚫 סימון מישהו כ"לא נמצא" ביום הזה…</option>
+      ${state.people.filter((p) => !p.inactive && !isOut(p, key)).map((p) => `<option value="${p.id}">${esc(p.name || "ללא שם")}</option>`).join("")}</select></div>
     ${(() => { const st = dayStatus(key); return `<div class="verdict ${st.ok ? "good" : "bad"}"><b>${st.ok ? "תקין" : "לא תקין"}</b>
       ${st.missing.length ? `<ul>${st.missing.map((m) => `<li>${m}</li>`).join("")}</ul>` : ""}
       </div>`; })()}
@@ -623,8 +649,9 @@ function openDay(key) {
     <div class="stats">${splits}</div>
     ${out.length ? `<div class="card out-list">${out.map((p) => {
       const r = p.requests.find((r) => reqStatus(r) === "approved" && onDay(r, key));
+      const why = onGimel(p, key) ? "גימלים" : r?.reason || "";
       return `<div class="row"><span class="name">${esc(p.name || "ללא שם")}</span>
-        <span class="role">${esc(gname(p.group))}${r?.reason ? " · " + esc(r.reason) : ""}</span></div>`;
+        <span class="role">${esc(gname(p.group))}${why ? " · " + esc(why) : ""}</span></div>`;
     }).join("")}</div>` : `<div class="empty-note">כולם נוכחים ביום הזה.</div>`}
     ${(() => {
       const pend = state.people.filter((p) => !p.inactive && !isOut(p, key) && pendingOn(p, key));
@@ -637,6 +664,7 @@ function openDay(key) {
   sheet.classList.remove("hidden");
   bindReqButtons($("#sheetBody"), () => openDay(key));
   $("#dayReport").onclick = () => openReport(key);
+  $("#dayAbsSel").onchange = (e) => { if (e.target.value) openAbsent(e.target.value, key, key, () => openDay(key)); };
 }
 
 // ---------- tasks ----------
@@ -715,9 +743,11 @@ const outForReport = (p, day) => p.requests.some((r) => reqStatus(r) === "approv
 function buildReport(day) {
   // מי שיש לו יציאה מאושרת (בין יום היציאה ליום החזרה) = "בבית", ויורד מהמספר הראשון (למשל 24/25)
   const home = (p) => outForReport(p, day);
-  const line = (p) => home(p) ? `${p.name || "ללא שם"} - בבית` : `${p.name || "ללא שם"} - ביחידה`;
-  const count = (ps) => `${ps.filter((p) => !home(p)).length}/${ps.length}`; // ביחידה / כל המצבה
-  const order = (ps) => ps.filter((p) => !home(p)).concat(ps.filter(home)); // בבית בסוף
+  const gim = (p) => onGimel(p, day);
+  const away = (p) => gim(p) || home(p);
+  const line = (p) => gim(p) ? `*${p.name || "ללא שם"} - גימלים*` : home(p) ? `${p.name || "ללא שם"} - בבית` : `${p.name || "ללא שם"} - ביחידה`;
+  const count = (ps) => `${ps.filter((p) => !away(p)).length}/${ps.length}`; // ביחידה / כל המצבה
+  const order = (ps) => ps.filter((p) => !away(p)).concat(ps.filter(home).filter((p) => !gim(p)), ps.filter(gim)); // בבית ובגימלים בסוף
   const active = state.people.filter((p) => !p.inactive);
   const staff = active.filter((p) => p.group === "staff");
   let txt = `*${unitName()}: ${count(active)}*` + (day !== today() ? `\nתאריך: ${fmt(day)}` : "") + "\n";
@@ -1058,7 +1088,7 @@ function renderGuards() {
   let h = `<div class="seg g-view"><button data-view="day" class="on">יום</button><button data-view="week">שבוע</button></div>
     <div class="cal-head">
       <button class="btn icon" id="gPrev">›</button>
-      <div class="g-title"><b>${fmt(key)} ${hh(startOf(key))} – ${fmt(addDays(key, 1))} ${hh(startOf(key))}</b>${key === curGuardDay() ? `<span class="g-now">עכשיו</span>` : ""}</div>
+      <div class="g-title"><span class="g-dow">יום ${["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"][new Date(key + "T12:00").getDay()]}</span><b>${fmt(key)} ${hh(startOf(key))} – ${fmt(addDays(key, 1))} ${hh(startOf(key))}</b>${key === curGuardDay() ? `<span class="g-now">עכשיו</span>` : ""}</div>
       <button class="btn icon" id="gNext">‹</button></div>
     <div class="g-start"><label for="gStartSel">שעת התחלה לרשימות חדשות</label>
       <select id="gStartSel">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === guardStart() ? "selected" : ""}>${hh(h)} – ${hh(h)} למחרת</option>`).join("")}</select></div>
@@ -1525,9 +1555,9 @@ function fixDays(keys) {
   return { fixed, left };
 }
 
-function openAbsent(pid, from) {
+function openAbsent(pid, from, toDefault, after) {
   const p = state.people.find((x) => x.id === pid); if (!p) return;
-  const to = periodOf(from)?.to || from;
+  const to = toDefault || periodOf(from)?.to || from;
   $("#sheetBody").innerHTML = `
     <div class="sheet-top"><h2>🚫 ${esc(p.name || "ללא שם")} לא נמצא</h2><button class="btn icon" data-close>✕</button></div>
     <p class="hint">נרשמת היעדרות מאושרת. הוא יוצא מהנוכחות, ומכל השמירות בתאריכים האלה מוחלף אוטומטית.</p>
@@ -1546,7 +1576,7 @@ function openAbsent(pid, from) {
     const keys = Object.keys(state.guards?.days || {}).filter((k) => k >= addDays(f, -1) && k <= t);
     const r = fixDays(keys);
     save(`${x.name} סומן כלא נמצא` + (r.fixed ? `, הוחלף ב-${r.fixed} שמירות` : "") + (r.left ? ` (${r.left} נשארו ריקות)` : "") + " ✓");
-    closeSheet(); render();
+    closeSheet(); render(); if (after) after();
   };
 }
 

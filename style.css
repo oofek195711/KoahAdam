@@ -457,3 +457,9 @@ details.gun-inv summary::-webkit-details-marker{display:none}
 .im-unk .per-row{gap:8px}
 .im-unk .per-row span{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .im-unk select{flex:1;min-width:0}
+
+/* v1.0.50 weekday, day absent picker, gimel */
+.g-dow{font-size:13px;font-weight:700;color:var(--accent)}
+.day-absent{margin:8px 0 12px}
+.day-absent select{flex:1}
+.st-tag.gim{background:var(--bad-soft);color:var(--bad)}
